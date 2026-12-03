@@ -105,7 +105,13 @@ vkr_airplay.exe --selftest            # 60 frames, pipe "vkrender"
 vkr_airplay.exe --selftest 120 mypipe
 ```
 
-Current result on an RTX 5090 with GStreamer 1.28 (2026-11-17, framelink pin
+Current result on an RTX 5090 (2026-12-02, framelink pin `v1.0.0`
+`edd46154`, vkrender `13ce1066`, GStreamer from the installer's
+`GSTREAMER_1_0_ROOT_MSVC_X86_64`): the GPU path delivered 58 of 60 frames in
+6 of 6 runs (3 against vkrender at the pin commit `b4bce9f6`, 3 against
+`13ce1066`). The CPU path was not rerun at this pin.
+
+Earlier result with GStreamer 1.28 (2026-11-17, framelink pin
 `c6d7db7`, vkrender `008a275`): both paths pass. The **GPU path** delivered 58
 of 60 frames in 8 of 8 runs, and the **CPU path** 58 of 60 in 2 of 2 (the test
 allows a shortfall of 2).
