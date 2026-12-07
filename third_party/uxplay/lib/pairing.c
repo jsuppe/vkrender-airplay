@@ -363,6 +363,11 @@ srp_new_user(pairing_session_t *session, pairing_t *pairing, const char *device_
 int
 srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigned char *A,
                     int len_A, unsigned char *proof, int client_proof_len, int proof_len) {
+    /* vkrender: no SRP state (no step 1 yet, or a failed proof freed it) -
+       a second wrong attempt dereferenced NULL. */
+    if (!session || !session->srp) {
+        return -1;
+    }
     int authenticated  = 0;
     const unsigned char *B =  NULL;
     const unsigned char *b = session->srp->private_key;
@@ -400,6 +405,10 @@ srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigne
 int
 srp_confirm_pair_setup(pairing_session_t *session, pairing_t *pairing,
                        unsigned char *epk, unsigned char *auth_tag) {
+    /* vkrender: no SRP state (step 3 without a validated step 2) */
+    if (!session || !session->srp) {
+        return -1;
+    }
     unsigned char aesKey[16], aesIV[16];
     unsigned char hash[SHA512_DIGEST_LENGTH];
     unsigned char pk[ED25519_KEY_SIZE];

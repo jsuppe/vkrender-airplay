@@ -219,7 +219,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
         free(header_str);
     }
     if (!data_is_plist) {
-        logger_log(conn->raop->logger, LOGGER_INFO, "did not receive expected plist from client, request_datalen = %d");
+        logger_log(conn->raop->logger, LOGGER_INFO, "did not receive expected plist from client, request_datalen = %d", request_datalen); /* vkrender: the argument was missing */
         goto authentication_failed;
     }
 
@@ -284,6 +284,17 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
         uint64_t client_proof_len;
         plist_get_data_val(req_pk_node, &client_pk, &client_pk_len); 
         plist_get_data_val(req_proof_node, &client_proof, &client_proof_len);
+        /* vkrender: the proof was copied into the 64-byte stack buffer below
+           with the client's length, unchecked - a long proof overflowed it. */
+        if (!client_pk || !client_proof || client_pk_len == 0 || client_pk_len > 1024 ||
+            client_proof_len == 0 || client_proof_len > sizeof(proof)) {
+            logger_log(conn->raop->logger, LOGGER_ERR, "pair-setup-pin: bad pk/proof length (%llu/%llu)",
+                       (unsigned long long) client_pk_len, (unsigned long long) client_proof_len);
+            free (client_pk);
+            free (client_proof);
+            plist_free(req_root_node);
+            goto authentication_failed;
+        }
         if (logger_debug) {
 	  char *str = utils_data_to_string((const unsigned char *) client_proof, client_proof_len, 20);
             logger_log(conn->raop->logger, LOGGER_DEBUG, "client SRP6a proof <M> :\n%s", str);	    
@@ -322,6 +333,16 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
 	int ret;
         plist_get_data_val(req_epk_node, &client_epk, &client_epk_len); 
         plist_get_data_val(req_authtag_node, &client_authtag, &client_authtag_len);
+        /* vkrender: fixed-size copies below read past short client buffers. */
+        if (!client_epk || !client_authtag || client_epk_len != ED25519_KEY_SIZE ||
+            client_authtag_len != GCM_AUTHTAG_SIZE) {
+            logger_log(conn->raop->logger, LOGGER_ERR, "pair-setup-pin: bad epk/authTag length (%llu/%llu)",
+                       (unsigned long long) client_epk_len, (unsigned long long) client_authtag_len);
+            free (client_epk);
+            free (client_authtag);
+            plist_free(req_root_node);
+            goto authentication_failed;
+        }
 
 	if (logger_debug) {
             char *str = utils_data_to_string((const unsigned char *) client_epk, client_epk_len, 16);
@@ -353,6 +374,9 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
         plist_free(res_root_node);
         http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
 	return;
+    } else {
+        /* vkrender: none of the three request shapes - free the plist */
+        plist_free(req_root_node);
     }
  authentication_failed:;
     /* vkrender fix: this used to destroy `response` and re-init a local copy.

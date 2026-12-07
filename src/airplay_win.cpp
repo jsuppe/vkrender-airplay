@@ -15,6 +15,7 @@
 //
 //   vkr_airplay [pipe] [name]
 //   vkr_airplay --selftest [frames] [pipe]   (synthetic mirror, see runSelfTest)
+//   vkr_airplay --pin-overlay-test           (the PIN window alone, no sender)
 //
 // Requirements: the vkrenderer service (--serve) must be running; a
 // Miracast/AirPlay-capable network (multicast reachable). Video only.
@@ -744,6 +745,7 @@ LONG WINAPI crashFilter(EXCEPTION_POINTERS* ep) {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     SetUnhandledExceptionFilter(crashFilter);
+    if (argc > 1 && !strcmp(argv[1], "--pin-overlay-test")) return vkr::pinOverlaySelfTest() ? 1 : 0;
     const bool selfTest = argc > 1 && !strcmp(argv[1], "--selftest");
     int selfTestFrames = 60;
     if (selfTest) {

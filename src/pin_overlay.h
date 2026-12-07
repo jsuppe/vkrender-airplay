@@ -29,6 +29,14 @@ void pinOverlayShow(const std::string& pin, const std::string& label);
 // Hide the overlay (connection authorized, rejected, or abandoned).
 void pinOverlayHide();
 
+// Self-test for the overlay window itself (no sender needed): shows a code,
+// checks the window exists and is visible, covers it with a topmost window,
+// shows again and checks the overlay came back on top, hides and re-shows
+// several times. Prints one "pin overlay test:" line per check and returns
+// the number of failed checks. Also reports whether this process is on the
+// interactive desktop - when it is not, the window exists but nobody can see it.
+int pinOverlaySelfTest();
+
 } // namespace vkr
 
 #endif // VKR_PIN_OVERLAY_H

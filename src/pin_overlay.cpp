@@ -27,7 +27,9 @@ constexpr int kHeight = 300;
 
 std::mutex g_mutex;
 HWND g_hwnd = nullptr;
-std::thread g_thread;
+// The UI thread is detached: it owns its own lifetime. A global joinable
+// std::thread was a crash in waiting - reassigning it after a failed window
+// creation, or destroying it at process exit, calls std::terminate.
 std::atomic<bool> g_running{false};
 std::wstring g_pin, g_label;
 
@@ -109,6 +111,27 @@ void paint(HWND hwnd) {
     ReleaseDC(nullptr, screen);
 }
 
+// Can anyone see windows this process creates? A receiver started from a
+// service, a scheduled task without /IT, or an ssh session runs on a
+// non-interactive window station: CreateWindowExW still succeeds, but the
+// window is on a desktop no one is looking at, so the PIN is never seen.
+bool onInteractiveDesktop() {
+    HWINSTA ws = GetProcessWindowStation();
+    USEROBJECTFLAGS flags{};
+    if (!ws || !GetUserObjectInformationW(ws, UOI_FLAGS, &flags, sizeof(flags), nullptr))
+        return true; // unknown: do not cry wolf
+    return (flags.dwFlags & WSF_VISIBLE) != 0;
+}
+
+// Top of the topmost band. A window shown with SW_SHOWNOACTIVATE keeps its old
+// z-position, so a topmost fullscreen scene window raised since (the renderer's
+// fullscreen windows are topmost) would cover the PIN.
+void raise(HWND hwnd) {
+    if (!SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+        fprintf(stderr, "pin overlay: SetWindowPos failed (%lu)\n", GetLastError());
+}
+
 // All window work happens on the UI thread; other threads only post these.
 constexpr UINT kMsgShow = WM_APP + 1;
 constexpr UINT kMsgHide = WM_APP + 2;
@@ -118,6 +141,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgShow:
             paint(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            raise(hwnd);
             return 0;
         case kMsgHide:
             ShowWindow(hwnd, SW_HIDE);
@@ -155,12 +179,17 @@ void uiThread() {
         return;
     }
     fprintf(stderr, "pin overlay: window %p created\n", (void*)hwnd);
+    if (!onInteractiveDesktop())
+        fprintf(stderr, "pin overlay: WARNING - this process is not on the interactive "
+                        "desktop, so the PIN window cannot be seen; the PIN is only in "
+                        "this log. Start the receiver from the signed-in user's session.\n");
     {
         std::lock_guard<std::mutex> hold(g_mutex);
         g_hwnd = hwnd;
     }
     paint(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    raise(hwnd);
 
     MSG msg;
     while (g_running.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -212,7 +241,7 @@ void pinOverlayShow(const std::string& pin, const std::string& label) {
         PostMessageW(hwnd, kMsgShow, 0, 0);
         return;
     }
-    if (!g_running.exchange(true)) g_thread = std::thread(uiThread);
+    if (!g_running.exchange(true)) std::thread(uiThread).detach();
 }
 
 void pinOverlayHide() {
@@ -222,6 +251,89 @@ void pinOverlayHide() {
         hwnd = g_hwnd;
     }
     if (hwnd) PostMessageW(hwnd, kMsgHide, 0, 0);
+}
+
+namespace {
+
+// Is `a` above `b` in z-order? Walk upward from b.
+bool above(HWND a, HWND b) {
+    for (HWND w = GetWindow(b, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+        if (w == a) return true;
+    return false;
+}
+
+HWND waitForOverlay(int ms) {
+    for (int t = 0; t < ms; t += 20) {
+        {
+            std::lock_guard<std::mutex> hold(g_mutex);
+            if (g_hwnd) return g_hwnd;
+        }
+        Sleep(20);
+    }
+    return nullptr;
+}
+
+// Shown = the window's own WS_VISIBLE style. IsWindowVisible() also folds in
+// whether the desktop itself can be seen, so on a non-interactive window
+// station it stays false for a window that is in fact shown.
+bool waitShown(HWND hwnd, bool want, int ms) {
+    for (int t = 0; t < ms; t += 20) {
+        if (((GetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0) == want) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
+} // namespace
+
+int pinOverlaySelfTest() {
+    int failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        printf("pin overlay test: %s %s\n", ok ? "PASS" : "FAIL", what);
+        if (!ok) ++failed;
+    };
+    printf("pin overlay test: interactive desktop: %s\n",
+           onInteractiveDesktop() ? "yes" : "NO (the window will exist but cannot be seen)");
+
+    pinOverlayShow("1234", "Self-test");
+    HWND hwnd = waitForOverlay(3000);
+    check(hwnd != nullptr, "window created");
+    if (!hwnd) return failed;
+    check(waitShown(hwnd, true, 1000), "window shown after show");
+    printf("pin overlay test: on screen for a person: %s\n",
+           IsWindowVisible(hwnd) ? "yes" : "no (desktop not visible to anyone)");
+    check((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, "window is topmost");
+
+    // A topmost, borderless, screen-sized window created AFTER the overlay -
+    // the shape of the renderer's fullscreen scene window. It starts above.
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    HWND cover = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                 L"STATIC", L"vkrender PIN test cover", WS_POPUP, work.left,
+                                 work.top, work.right - work.left, work.bottom - work.top,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (cover) {
+        SetWindowPos(cover, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        check(above(cover, hwnd), "a newer topmost window starts above the overlay");
+        pinOverlayShow("5678", "Self-test");
+        bool back = false;
+        for (int t = 0; t < 1000 && !back; t += 20) { back = above(hwnd, cover); Sleep(20); }
+        check(back, "show raises the overlay above it again");
+        DestroyWindow(cover);
+    } else {
+        check(false, "create the covering window");
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        pinOverlayHide();
+        check(waitShown(hwnd, false, 1000), "hidden after hide");
+        pinOverlayShow(std::to_string(1000 + i), "Self-test");
+        check(waitShown(hwnd, true, 1000), "shown again after show");
+    }
+    pinOverlayHide();
+    printf("pin overlay test: %d failed\n", failed);
+    return failed;
 }
 
 } // namespace vkr
